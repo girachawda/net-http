@@ -526,6 +526,43 @@ EOS
     assert_equal Encoding::ISO_8859_1, body.encoding
   end
 
+  def test_read_body_body_encoding_true_with_meta_attribute_syntax
+    {
+      "<meta charset=iso-8859-1>" => Encoding::ISO_8859_1,
+      "<meta charset='iso-8859-1'>" => Encoding::ISO_8859_1,
+      "<meta\tCHARSET\n=\f\"ISO-8859-1\"\r>" => Encoding::ISO_8859_1,
+      "<meta/charset=iso-8859-1 />" => Encoding::ISO_8859_1,
+      "<meta/charset=iso-8859-1/>" => Encoding::US_ASCII,
+      "<meta name=x charset=iso-8859-1>" => Encoding::ISO_8859_1,
+      "<meta charset=iso-8859-1 charset=utf-8>" => Encoding::ISO_8859_1,
+      "<meta charset=utf-16>" => Encoding::UTF_8,
+      "<meta charset=x-unknown>" => Encoding::US_ASCII,
+      "<meta charset=>" => Encoding::US_ASCII,
+      "<meta content='text/html; charset=iso-8859-1' HTTP-EQUIV='Content-Type'>" => Encoding::ISO_8859_1,
+      "<meta content=\"a>b; charset=iso-8859-1\" http-equiv=content-type>" => Encoding::ISO_8859_1,
+      "<meta content='text/html; charset=iso-8859-1'>" => Encoding::US_ASCII,
+      "<meta http-equiv=content-type content=text/html charset=iso-8859-1>" => Encoding::ISO_8859_1,
+    }.each do |meta, encoding|
+      res_body = "<html>#{meta}hello</html>"
+      body = read_body_with_detected_encoding(res_body)
+      assert_equal res_body, body.b, meta
+      assert_equal encoding, body.encoding, meta
+    end
+  end
+
+  def test_read_body_body_encoding_true_with_meta_charset_after_multibyte_characters
+    res_body = "\u3042<meta charset='iso-8859-1'>hello\u1234"
+    body = read_body_with_detected_encoding(res_body)
+    assert_equal res_body.b, body.b
+    assert_equal Encoding::ISO_8859_1, body.encoding
+
+    dest = +"\u3042"
+    body = read_body_with_detected_encoding("<meta charset='iso-8859-1'>hello", dest)
+    assert_same dest, body
+    assert_equal "\u3042<meta charset='iso-8859-1'>hello".b, body.b
+    assert_equal Encoding::ISO_8859_1, body.encoding
+  end
+
   def test_read_body_block
     io = dummy_io(<<EOS)
 HTTP/1.1 200 OK
@@ -987,6 +1024,24 @@ private
     str = str.gsub(/\n/, "\r\n")
 
     Net::BufferedIO.new(StringIO.new(str))
+  end
+
+  def read_body_with_detected_encoding(res_body, dest = nil)
+    io = Net::BufferedIO.new(StringIO.new(
+      "HTTP/1.1 200 OK\r\n" \
+      "Connection: close\r\n" \
+      "Content-Length: #{res_body.bytesize}\r\n" \
+      "Content-Type: text/html\r\n" \
+      "\r\n" + res_body.b))
+
+    res = Net::HTTPResponse.read_new(io)
+    res.body_encoding = true
+
+    body = nil
+    res.reading_body io, true do
+      body = res.read_body(dest)
+    end
+    body
   end
 
   # Yields the given prefix, then streams 'a' without EOF. Stops with an

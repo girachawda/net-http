@@ -481,18 +481,41 @@ class Net::HTTPResponse
     nil
   end
 
+  # Matches the next attribute of a meta element, or the ">" that ends it.
+  # Each match starts where the previous one ended (\G), so String#scan walks
+  # the attributes in order.
+  META_ATTRIBUTE = %r{
+    \G[\t\n\f\r\x20/]*
+    (?:
+      > |                                   # end of the attributes
+      (?<name>[^=\t\n\f\r\x20/>]*)
+      [\t\n\f\r\x20]*
+      (?:
+        (?<eq>=)[\t\n\f\r\x20]*
+        (?:
+          "(?<value>[^"]+)?"? |              # double-quoted value
+          '(?<value>[^']+)?'? |              # single-quoted value
+          (?<value>)(?=>) |                 # empty value before ">"
+          (?<value>[^\t\n\f\r\x20>]+)?      # unquoted value
+        )
+      |
+        .?                                  # no "=": skip one character
+      )
+    )
+  }mx
+  private_constant :META_ATTRIBUTE
+
   # :nodoc:
   def scanning_meta(str)
-    require 'strscan'
-    ss = StringScanner.new(str)
-    if ss.scan_until(/<meta[\t\n\f\r ]*/)
+    if meta = /<meta[\t\n\f\r ]*/.match(str)
       attrs = {} # attribute_list
       got_pragma = false
       need_pragma = nil
       charset = nil
 
       # step: Attributes
-      while attr = get_attribute(ss)
+      meta.post_match.scan(META_ATTRIBUTE) do
+        break unless attr = get_attribute($~)
         name, value = *attr
         next if attrs[name]
         attrs[name] = true
@@ -523,38 +546,17 @@ class Net::HTTPResponse
     nil
   end
 
-  def get_attribute(ss)
-    ss.scan(/[\t\n\f\r \/]*/)
-    if ss.peek(1) == '>'
-      ss.getch
-      return nil
-    end
-    name = ss.scan(/[^=\t\n\f\r \/>]*/)
+  # Returns [name, value] for a META_ATTRIBUTE match, or nil at the end of
+  # the attributes.
+  def get_attribute(match)
+    name = match[:name] or return nil
     name.downcase!
     raise if name.empty?
-    ss.skip(/[\t\n\f\r ]*/)
-    if ss.getch != '='
-      value = ''
-      return [name, value]
-    end
-    ss.skip(/[\t\n\f\r ]*/)
-    case ss.peek(1)
-    when '"'
-      ss.getch
-      value = ss.scan(/[^"]+/)
-      value.downcase!
-      ss.getch
-    when "'"
-      ss.getch
-      value = ss.scan(/[^']+/)
-      value.downcase!
-      ss.getch
-    when '>'
-      value = ''
-    else
-      value = ss.scan(/[^\t\n\f\r >]+/)
-      value.downcase!
-    end
+    return [name, ''] unless match[:eq]
+    # value is nil for an empty quoted value or at the end of the input,
+    # which raises here as it did before (see GH-311).
+    value = match[:value]
+    value.downcase!
     [name, value]
   end
 
