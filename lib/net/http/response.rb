@@ -481,19 +481,52 @@ class Net::HTTPResponse
     nil
   end
 
+  # Matches the next attribute of a meta element, or the ">" that ends it.
+  # Each match starts where the previous one ended (\G), so String#scan walks
+  # the attributes in order.
+  META_ATTRIBUTE = %r{
+    \G[\t\n\f\r\x20/]*
+    (?:
+      > |                                   # end of the attributes
+      ([^=\t\n\f\r\x20/>]*)
+      [\t\n\f\r\x20]*
+      (?:
+        =[\t\n\f\r\x20]*
+        (?:
+          "([^"]+)?"? |                     # double-quoted value
+          '([^']+)?'? |                     # single-quoted value
+          ()(?=>) |                         # empty value before ">"
+          ([^\t\n\f\r\x20>]+)?              # unquoted value
+        )
+      |
+        ().?                                # no "=": skip one character
+      )
+    )
+  }mx
+  private_constant :META_ATTRIBUTE
+
   # :nodoc:
   def scanning_meta(str)
-    require 'strscan'
-    ss = StringScanner.new(str)
-    if ss.scan_until(/<meta[\t\n\f\r ]*/)
+    if meta = /<meta[\t\n\f\r ]*/.match(str)
       attrs = {} # attribute_list
       got_pragma = false
       need_pragma = nil
       charset = nil
 
       # step: Attributes
-      while attr = get_attribute(ss)
-        name, value = *attr
+      meta.post_match.scan(META_ATTRIBUTE) do |name, dq, sq, empty, uq, no_eq|
+        break unless name
+        raise if name.empty?
+        name.downcase!
+        if value = dq || sq || uq
+          value.downcase!
+        elsif empty || no_eq
+          value = ''
+        else
+          # value is nil for an empty quoted value or at the end of the input,
+          # which raises here as it did before (see GH-311).
+          value.downcase!
+        end
         next if attrs[name]
         attrs[name] = true
         case name
@@ -521,41 +554,6 @@ class Net::HTTPResponse
       return charset # tentative
     end
     nil
-  end
-
-  def get_attribute(ss)
-    ss.scan(/[\t\n\f\r \/]*/)
-    if ss.peek(1) == '>'
-      ss.getch
-      return nil
-    end
-    name = ss.scan(/[^=\t\n\f\r \/>]*/)
-    name.downcase!
-    raise if name.empty?
-    ss.skip(/[\t\n\f\r ]*/)
-    if ss.getch != '='
-      value = ''
-      return [name, value]
-    end
-    ss.skip(/[\t\n\f\r ]*/)
-    case ss.peek(1)
-    when '"'
-      ss.getch
-      value = ss.scan(/[^"]+/)
-      value.downcase!
-      ss.getch
-    when "'"
-      ss.getch
-      value = ss.scan(/[^']+/)
-      value.downcase!
-      ss.getch
-    when '>'
-      value = ''
-    else
-      value = ss.scan(/[^\t\n\f\r >]+/)
-      value.downcase!
-    end
-    [name, value]
   end
 
   def extracting_encodings_from_meta_elements(value)
